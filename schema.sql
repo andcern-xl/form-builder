@@ -91,6 +91,9 @@ drop policy if exists responses_owner_delete on public.responses;
 create policy responses_owner_delete on public.responses for delete to authenticated
   using (exists (select 1 from public.forms f where f.id = form_id and f.owner = auth.uid()));
 
+grant usage on schema public to anon, authenticated;
+grant execute on function public.is_builder() to authenticated;
+revoke all on public.builders from anon, authenticated;
 grant select on public.forms to anon;
 grant select, insert, update, delete on public.forms to authenticated;
 grant insert on public.responses to anon;
