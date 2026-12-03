@@ -94,9 +94,13 @@ h2 { font-weight: 600; font-size: 22px; letter-spacing: -.03em; margin: 0 0 6px;
 @media (max-width: 640px) { .q-top { grid-template-columns: 1fr; } }
 .q-foot { display: flex; align-items: center; justify-content: flex-end; gap: 4px; border-top: 1px solid var(--line); margin-top: 18px; padding-top: 10px; flex-wrap: wrap; }
 .q-foot .sep { width: 1px; height: 24px; background: var(--line); margin: 0 8px; }
-.handle { position: absolute; top: 4px; left: 50%; transform: translateX(-50%); cursor: grab; color: var(--hairline); font-size: 14px; letter-spacing: 2px; user-select: none; padding: 0 10px; }
-.card.dragging { opacity: .45; }
-.card.drop-before { box-shadow: 0 -3px 0 var(--blue), var(--shadow-card); }
+.handle { position: absolute; top: 0; left: 50%; transform: translateX(-50%); cursor: grab; color: var(--hairline); font-size: 15px; letter-spacing: 2px; user-select: none; -webkit-user-select: none; padding: 6px 22px 8px; touch-action: none; line-height: 1; }
+.handle:hover { color: var(--charcoal); }
+.card.dragging { z-index: 10; opacity: .96; box-shadow: rgba(16,55,132,.18) 0 18px 40px -8px; transition: none; }
+.card.dragging .handle { cursor: grabbing; color: var(--blue); }
+body.is-dragging { user-select: none; -webkit-user-select: none; cursor: grabbing; }
+.card.drop-before { box-shadow: 0 -4px 0 var(--blue), var(--shadow-card); }
+.card.drop-after { box-shadow: 0 4px 0 var(--blue), var(--shadow-card); }
 .opt { display: flex; align-items: center; gap: 10px; margin: 6px 0; }
 .opt .mark { width: 18px; height: 18px; border: 2px solid var(--hairline); flex: none; }
 .opt .mark.radio { border-radius: 50%; }

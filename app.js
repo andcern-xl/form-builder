@@ -1,4 +1,5 @@
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.49.4";
+import { enableDrag } from "/drag.js";
 
 const cfg = window.FORMS_CONFIG || {};
 const configured = cfg.SUPABASE_URL && !cfg.SUPABASE_URL.includes("YOUR-");
@@ -242,7 +243,7 @@ function paintQuestions(body) {
     h("button", { class: "btn outline", text: "+ Add question", onclick: () => { form.questions.push(newQuestion("choice")); repaint(); queueSave(); focusLast(list); } }),
     h("button", { class: "btn ghost", text: "+ Add title & description", onclick: () => { form.questions.push(newQuestion("section")); repaint(); queueSave(); focusLast(list); } }));
   body.append(head, list, addbar);
-  enableDrag(list, repaint);
+  enableDrag(list, (from, to) => { const [q] = form.questions.splice(from, 1); form.questions.splice(to, 0, q); repaint(); queueSave(); });
 }
 function focusLast(list) { list.lastElementChild?.querySelector("input")?.focus(); list.lastElementChild?.scrollIntoView({ behavior: "smooth", block: "center" }); }
 
@@ -314,25 +315,6 @@ function questionBody(q, repaint) {
       return wrap;
     }
   }
-}
-
-function enableDrag(list, repaint) {
-  let from = null;
-  list.addEventListener("mousedown", (e) => { const c = e.target.closest(".card"); if (c) c.draggable = !!e.target.closest(".handle"); });
-  list.addEventListener("dragstart", (e) => { const c = e.target.closest(".card"); from = +c.dataset.i; c.classList.add("dragging"); e.dataTransfer.effectAllowed = "move"; });
-  list.addEventListener("dragover", (e) => {
-    e.preventDefault();
-    list.querySelectorAll(".drop-before").forEach((c) => c.classList.remove("drop-before"));
-    const c = e.target.closest(".card"); if (c) c.classList.add("drop-before");
-  });
-  list.addEventListener("drop", (e) => {
-    e.preventDefault();
-    const c = e.target.closest(".card"); if (!c || from == null) return;
-    let to = +c.dataset.i; const [q] = form.questions.splice(from, 1);
-    if (from < to) to -= 1;
-    form.questions.splice(to, 0, q); from = null; repaint(); queueSave();
-  });
-  list.addEventListener("dragend", () => { from = null; list.querySelectorAll(".card").forEach((c) => { c.classList.remove("dragging", "drop-before"); c.draggable = false; }); });
 }
 
 function paintSettings(body, paintPublish) {
