@@ -81,6 +81,7 @@ function route() {
   if (!configured) return showSetup();
   const p = location.pathname.replace(/\/+$/, "") || "/";
   let m;
+  if (p === "/auth/confirm") return confirmSignIn();
   if ((m = p.match(/^\/f\/([\w-]+)$/))) return showFill(m[1]);
   topbar.hidden = false;
   if (!session) return showSignIn();
@@ -113,12 +114,13 @@ function showSignIn() {
   const btn = h("button", { class: "btn primary", type: "submit", text: "Email me a sign-in link" });
   const form = h("form", { onsubmit: async (e) => {
     e.preventDefault(); btn.disabled = true; msg.textContent = "Sending…";
+    localStorage.setItem("forms_next", location.pathname.startsWith("/edit/") ? location.pathname : "/");
     const { error } = await sb.auth.signInWithOtp({
       email: email.value.trim().toLowerCase(),
-      options: { emailRedirectTo: location.origin + location.pathname },
+      options: { emailRedirectTo: location.origin + "/auth/confirm", shouldCreateUser: false },
     });
     btn.disabled = false;
-    msg.textContent = error ? error.message : "Check your inbox for the sign-in link.";
+    msg.textContent = error ? (/signups? not allowed|not found|invitation/i.test(error.message) ? "This email can't sign in here." : error.message) : "Check your inbox for the sign-in link.";
   } }, email, h("div", { style: "height:14px" }), btn, msg);
   render(h("div", { class: "hero" }, h("div", { class: "card" },
     h("a", { class: "brand", href: "https://agentcasper.work", style: "margin-bottom:18px" },
@@ -137,15 +139,12 @@ function showNotBuilder() {
 /* ---------- dashboard ---------- */
 async function showDash() {
   render(h("p", { class: "muted center pad", text: "Loading your forms…" }));
-  const { data, error } = await sb.from("forms")
-    .select("id, slug, title, is_open, updated_at, responses(count)")
-    .eq("owner", session.user.id).order("updated_at", { ascending: false });
+  const { data, error } = await sb.rpc("fb_my_forms");
   if (error) return render(h("p", { class: "center pad", text: error.message }));
   const create = async () => {
-    const { data: f, error } = await sb.from("forms")
-      .insert({ title: "Untitled form", questions: [newQuestion("short")] }).select("id").single();
+    const { data: newId, error } = await sb.rpc("fb_create_form", { p_title: "Untitled form", p_questions: [newQuestion("short")] });
     if (error) return toast(error.message);
-    go(`/edit/${f.id}`);
+    go(`/edit/${newId}`);
   };
   render(h("div", { class: "wrap" },
     h("div", { class: "dash-top" },
@@ -156,7 +155,7 @@ async function showDash() {
           h("div", {}, f.is_open ? h("span", { class: "tag live", text: "Accepting responses" }) : h("span", { class: "tag", text: "Draft / closed" })),
           h("b", { text: f.title || "Untitled form" }),
           h("div", { class: "meta" },
-            h("span", { text: `${f.responses?.[0]?.count ?? 0} responses` }),
+            h("span", { text: `${f.response_count} response${f.response_count == 1 ? "" : "s"}` }),
             h("span", { text: new Date(f.updated_at).toLocaleDateString() })))))
       : h("div", { class: "card center", style: "padding:48px" },
           h("h2", { text: "No forms yet" }),
@@ -178,7 +177,7 @@ async function saveNow() {
   clearTimeout(saveTimer);
   if (!form) return;
   const { title, description, questions, settings, is_open } = form;
-  const { error } = await sb.from("forms").update({ title, description, questions, settings, is_open }).eq("id", form.id);
+  const { error } = await sb.rpc("fb_save_form", { p_id: form.id, p_title: title, p_description: description, p_questions: questions, p_settings: settings, p_is_open: is_open });
   setSaved(error ? "Not saved" : "Saved");
   if (error) toast(error.message);
 }
@@ -186,7 +185,8 @@ window.addEventListener("beforeunload", (e) => { if (saveTimer && savedEl?.textC
 
 async function showEditor(id, tab = "questions") {
   render(h("p", { class: "muted center pad", text: "Loading form…" }));
-  const { data, error } = await sb.from("forms").select("*").eq("id", id).eq("owner", session.user.id).maybeSingle();
+  if (!/^[0-9a-f-]{36}$/i.test(id)) return render(h("p", { class: "center pad", text: "Form not found." }));
+  const { data, error } = await sb.rpc("fb_get_form", { p_id: id });
   if (error || !data) return render(h("p", { class: "center pad", text: error?.message || "Form not found." }));
   form = data;
   form.settings ||= {};
@@ -359,7 +359,7 @@ function paintSettings(body, paintPublish) {
       h("p", { class: "muted small", text: "Deletes the form and all of its responses. This can't be undone." }),
       h("button", { class: "btn outline sm danger", style: "border-color:var(--red)", text: "Delete this form", onclick: async () => {
         if (!confirm(`Delete "${form.title}" and all its responses?`)) return;
-        const { error } = await sb.from("forms").delete().eq("id", form.id);
+        const { error } = await sb.rpc("fb_delete_form", { p_id: form.id });
         if (error) return toast(error.message);
         form = null; toast("Form deleted"); go("/");
       } })));
@@ -372,7 +372,7 @@ function answerText(v) {
 }
 async function paintResponses(body) {
   body.append(h("p", { class: "muted center pad", text: "Loading responses…" }));
-  const { data, error } = await sb.from("responses").select("id, answers, created_at").eq("form_id", form.id).order("created_at", { ascending: false });
+  const { data, error } = await sb.rpc("fb_responses", { p_form_id: form.id });
   body.replaceChildren();
   if (error) return body.append(h("p", { class: "center", text: error.message }));
   const qs = form.questions.filter((q) => q.type !== "section");
@@ -438,7 +438,7 @@ function table(cols, data, reload) {
       cols.map((c) => h("td", { text: answerText(r.answers[c.id]) })),
       h("td", {}, iconBtn("trash", "Delete response", async () => {
         if (!confirm("Delete this response?")) return;
-        const { error } = await sb.from("responses").delete().eq("id", r.id);
+        const { error } = await sb.rpc("fb_delete_response", { p_id: r.id });
         if (error) return toast(error.message);
         toast("Response deleted"); reload();
       })))))));
@@ -449,12 +449,12 @@ async function showFill(slug) {
   topbar.hidden = true;
   document.body.style.background = "var(--sky-tint)";
   render(h("p", { class: "muted center pad", text: "Loading…" }));
-  const { data: f } = await sb.from("forms").select("id, owner, title, description, questions, settings, is_open").eq("slug", slug).maybeSingle();
+  const { data: f } = await sb.rpc("fb_public_form", { p_slug: slug });
   const page = (...kids) => render(h("div", { class: "narrow fill-page" }, ...kids,
     h("div", { class: "foot" }, h("a", { href: "https://agentcasper.work", text: "Made with Forms by Agent Casper" }))));
   if (!f) return page(h("div", { class: "card head" }, h("h1", { text: "Form not available" }), h("p", { class: "muted", text: "This form doesn't exist or isn't accepting responses." })));
   document.title = f.title || "Form";
-  const isOwner = session?.user.id === f.owner;
+  const isOwner = !!f.is_owner;
   const s = f.settings || {};
   const header = h("div", { class: "card head" }, h("h1", { text: f.title || "Untitled form" }),
     f.description && h("p", { class: "muted", style: "white-space:pre-wrap;margin:6px 0 0", text: f.description }),
@@ -498,6 +498,8 @@ async function showFill(slug) {
     const card = h("div", { class: "card fq" },
       h("label", { class: "title" }, q.title || "Untitled question", q.required && h("span", { class: "req", text: "*" })),
       q.description && h("p", { class: "desc", text: q.description }), input, err);
+    const clear = () => card.classList.remove("bad");
+    card.addEventListener("input", clear); card.addEventListener("change", clear);
     getters.push({ q, get, card, err });
     return card;
   });
@@ -518,7 +520,7 @@ async function showFill(slug) {
     }
     if (firstBad) return firstBad.scrollIntoView({ behavior: "smooth", block: "center" });
     submit.disabled = true; submit.textContent = "Sending…";
-    const { error } = await sb.from("responses").insert({ form_id: f.id, answers });
+    const { error } = await sb.rpc("fb_submit", { p_form_id: f.id, p_answers: answers });
     if (error) { submit.disabled = false; submit.textContent = "Submit"; return toast(error.message.replace(/^.*?: /, "") || "Couldn't submit. Try again."); }
     if (s.once) localStorage.setItem(`answered:${f.id}`, "1");
     page(h("div", { class: "card head" }, h("h1", { text: f.title }),
@@ -533,15 +535,39 @@ async function showFill(slug) {
     header, formEl);
 }
 
+/* ---------- sign-in link landing ---------- */
+// The project's email links are {{ .RedirectTo }}?token_hash=...&type=..., so we verify the token here.
+async function confirmSignIn() {
+  topbar.hidden = true;
+  render(h("p", { class: "muted center pad", text: "Signing you in…" }));
+  const q = new URLSearchParams(location.search);
+  const token_hash = q.get("token_hash"), type = q.get("type") || "magiclink";
+  if (token_hash) {
+    const { data, error } = await sb.auth.verifyOtp({ token_hash, type });
+    if (error) {
+      return render(h("div", { class: "hero" }, h("div", { class: "card" },
+        h("h1", { text: "Link expired" }),
+        h("p", { class: "muted", text: "That sign-in link has expired or was already used. Ask for a new one." }),
+        h("a", { class: "btn primary", href: "/", text: "Back to sign in" }))));
+    }
+    session = data.session;
+    builderOk = (await sb.rpc("fb_is_builder")).data === true;
+  }
+  const next = localStorage.getItem("forms_next") || "/";
+  localStorage.removeItem("forms_next");
+  history.replaceState({}, "", next.startsWith("/") ? next : "/");
+  renderWho(); route();
+}
+
 /* ---------- boot ---------- */
 async function boot() {
   if (configured) {
     session = (await sb.auth.getSession()).data.session;
-    if (session) builderOk = (await sb.rpc("is_builder")).data === true;
+    if (session) builderOk = (await sb.rpc("fb_is_builder")).data === true;
     sb.auth.onAuthStateChange(async (_e, s) => {
       const changed = (s?.user.id || null) !== (session?.user.id || null);
       session = s;
-      if (changed) { builderOk = s ? (await sb.rpc("is_builder")).data === true : null; renderWho(); route(); }
+      if (changed && location.pathname !== "/auth/confirm") { builderOk = s ? (await sb.rpc("fb_is_builder")).data === true : null; renderWho(); route(); }
     });
   }
   renderWho();
