@@ -1,0 +1,1 @@
+security: PASS soc2-readiness qa, 4 Dec 2026. Invite RPCs tested (anon cannot create/read, cross-builder blocked, single use, rejected submit does not spend). Medium: fb_check_invite has no rate limit (8-char codes, ~1e12 space).
