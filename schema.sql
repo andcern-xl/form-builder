@@ -35,10 +35,25 @@ create table if not exists forms.responses (
 create index if not exists responses_form_idx on forms.responses(form_id, created_at desc);
 create index if not exists responses_created_idx on forms.responses(created_at desc);
 
+-- Invite codes: a form question of type "invite" only accepts a code from this table, checked in fb_submit.
+create table if not exists forms.invites (
+  code         text primary key check (code ~ '^[A-Z0-9]{8}$'),
+  form_id      uuid not null references forms.forms(id) on delete cascade,
+  label        text not null default '' check (length(label) <= 200),  -- who the code is for
+  vouched_by   text not null default '' check (length(vouched_by) <= 200),
+  max_uses     int  not null default 1 check (max_uses between 1 and 1000),
+  uses         int  not null default 0,
+  revoked      boolean not null default false,
+  created_at   timestamptz not null default now(),
+  last_used_at timestamptz
+);
+create index if not exists invites_form_idx on forms.invites(form_id, created_at desc);
+
 -- RLS on with no policies: only the owner role (and the definer functions) can touch rows.
 alter table forms.builders  enable row level security;
 alter table forms.forms     enable row level security;
 alter table forms.responses enable row level security;
+alter table forms.invites   enable row level security;
 revoke all on all tables in schema forms from public, anon, authenticated;
 
 -- ---------- helpers ----------
@@ -63,6 +78,19 @@ begin
   if f.id is null then raise exception 'Form not found' using errcode = 'P0002'; end if;
   return f;
 end $$;
+
+-- 8 characters, no look-alikes (no I, O, 0, 1): 32^8, about a trillion codes
+create or replace function forms.new_code() returns text
+language sql volatile set search_path = forms, public as $$
+  select string_agg(substr('ABCDEFGHJKLMNPQRSTUVWXYZ23456789', (get_byte(b, i) % 32) + 1, 1), '' order by i)
+  from (select uuid_send(gen_random_uuid()) b) x, unnest(array[0,1,2,3,4,5,10,11]) i;
+$$;
+
+-- "abcd-efgh " -> "ABCDEFGH"
+create or replace function forms.norm_code(p text) returns text
+language sql immutable set search_path = forms, public as $$
+  select upper(regexp_replace(coalesce(p, ''), '[^A-Za-z0-9]', '', 'g'));
+$$;
 
 -- ---------- builder functions ----------
 create or replace function public.fb_my_forms()
@@ -124,7 +152,51 @@ begin
   delete from forms.responses where id = p_id;
 end $$;
 
+create or replace function public.fb_invites(p_form_id uuid)
+returns table (code text, label text, vouched_by text, max_uses int, uses int, revoked boolean, created_at timestamptz, last_used_at timestamptz)
+language sql stable security definer set search_path = forms, public as $$
+  select i.code, i.label, i.vouched_by, i.max_uses, i.uses, i.revoked, i.created_at, i.last_used_at from forms.invites i
+  where i.form_id = (select f.id from forms.own_form(p_form_id) f)
+  order by i.created_at desc;
+$$;
+
+create or replace function public.fb_create_invite(p_form_id uuid, p_label text, p_vouched_by text, p_max_uses int) returns text
+language plpgsql security definer set search_path = forms, public as $$
+declare c text;
+begin
+  perform forms.own_form(p_form_id);
+  if (select count(*) from forms.invites where form_id = p_form_id) >= 5000 then raise exception 'Too many codes on this form'; end if;
+  loop
+    c := forms.new_code();
+    begin
+      insert into forms.invites(code, form_id, label, vouched_by, max_uses)
+      values (c, p_form_id, left(trim(coalesce(p_label, '')), 200), left(trim(coalesce(p_vouched_by, '')), 200), greatest(1, least(coalesce(p_max_uses, 1), 1000)));
+      return c;
+    exception when unique_violation then -- try another code
+    end;
+  end loop;
+end $$;
+
+create or replace function public.fb_revoke_invite(p_code text) returns void
+language plpgsql security definer set search_path = forms, public as $$
+declare fid uuid;
+begin
+  select form_id into fid from forms.invites where code = forms.norm_code(p_code);
+  perform forms.own_form(fid);
+  update forms.invites set revoked = true where code = forms.norm_code(p_code);
+end $$;
+
 -- ---------- public functions (anyone with the link) ----------
+-- Is this code good for this form? Says only yes or no, and to a holder of a good code, the first names on it.
+create or replace function public.fb_check_invite(p_form_id uuid, p_code text) returns jsonb
+language sql stable security definer set search_path = forms, public as $$
+  select coalesce((
+    select jsonb_build_object('ok', true, 'name', split_part(i.label, ' ', 1), 'by', split_part(i.vouched_by, ' ', 1))
+    from forms.invites i join forms.forms f on f.id = i.form_id and f.is_open
+    where i.code = forms.norm_code(p_code) and i.form_id = p_form_id and not i.revoked and i.uses < i.max_uses
+  ), jsonb_build_object('ok', false));
+$$;
+
 -- Returns the form if it is open, or if the signed-in owner is previewing it. Otherwise null.
 create or replace function public.fb_public_form(p_slug text) returns jsonb
 language sql stable security definer set search_path = forms, public as $$
@@ -136,7 +208,7 @@ $$;
 
 create or replace function public.fb_submit(p_form_id uuid, p_answers jsonb) returns void
 language plpgsql security definer set search_path = forms, public as $$
-declare f forms.forms; q jsonb; v jsonb;
+declare f forms.forms; q jsonb; v jsonb; c text; inv forms.invites;
 begin
   select * into f from forms.forms where id = p_form_id;
   if f.id is null or not f.is_open then raise exception 'This form is not accepting responses'; end if;
@@ -154,6 +226,20 @@ begin
       end if;
     end if;
   end loop;
+  -- invite codes: must be a live code for this form; using it here spends it, in the same transaction as the insert
+  for q in select * from jsonb_array_elements(f.questions) loop
+    if q ->> 'type' = 'invite' then
+      c := forms.norm_code(p_answers ->> (q ->> 'id'));
+      if c = '' and not coalesce((q ->> 'required')::boolean, false) then continue; end if;
+      update forms.invites set uses = uses + 1, last_used_at = now()
+      where code = c and form_id = f.id and not revoked and uses < max_uses
+      returning * into inv;
+      if inv.code is null then raise exception 'That invite code isn''t valid, or it has already been used.' using errcode = 'P0001'; end if;
+      p_answers := jsonb_set(p_answers, array[q ->> 'id'],
+        to_jsonb(substr(c, 1, 4) || '-' || substr(c, 5) || nullif(' (for ' || nullif(inv.label, '') || ')', '')));
+      inv := null;
+    end if;
+  end loop;
   -- keep only answers to questions that exist on the form
   insert into forms.responses(form_id, answers)
   values (f.id, (select coalesce(jsonb_object_agg(k, val), '{}'::jsonb) from jsonb_each(p_answers) as e(k, val)
@@ -168,15 +254,18 @@ begin
     'forms.require_builder()', 'forms.own_form(uuid)',
     'public.fb_is_builder()', 'public.fb_my_forms()', 'public.fb_create_form(text, jsonb)', 'public.fb_get_form(uuid)',
     'public.fb_save_form(uuid, text, text, jsonb, jsonb, boolean)', 'public.fb_delete_form(uuid)',
-    'public.fb_responses(uuid)', 'public.fb_delete_response(uuid)', 'public.fb_public_form(text)', 'public.fb_submit(uuid, jsonb)'
+    'public.fb_responses(uuid)', 'public.fb_delete_response(uuid)', 'public.fb_public_form(text)', 'public.fb_submit(uuid, jsonb)',
+    'forms.new_code()', 'forms.norm_code(text)', 'public.fb_invites(uuid)', 'public.fb_create_invite(uuid, text, text, int)',
+    'public.fb_revoke_invite(text)', 'public.fb_check_invite(uuid, text)'
   ] loop
     execute format('revoke all on function %s from public, anon, authenticated', fn);
   end loop;
 end $$;
 grant execute on function public.fb_is_builder(), public.fb_my_forms(), public.fb_create_form(text, jsonb),
   public.fb_get_form(uuid), public.fb_save_form(uuid, text, text, jsonb, jsonb, boolean), public.fb_delete_form(uuid),
-  public.fb_responses(uuid), public.fb_delete_response(uuid) to authenticated;
-grant execute on function public.fb_public_form(text), public.fb_submit(uuid, jsonb) to anon, authenticated;
+  public.fb_responses(uuid), public.fb_delete_response(uuid),
+  public.fb_invites(uuid), public.fb_create_invite(uuid, text, text, int), public.fb_revoke_invite(text) to authenticated;
+grant execute on function public.fb_public_form(text), public.fb_submit(uuid, jsonb), public.fb_check_invite(uuid, text) to anon, authenticated;
 
 -- Add a builder (lowercase email), e.g.:
 -- insert into forms.builders(email) values ('you@example.com') on conflict do nothing;

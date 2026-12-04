@@ -1,5 +1,6 @@
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.49.4";
 import { enableDrag } from "/drag.js";
+import { COUNTRIES, TOP, flag } from "/phone-codes.js";
 
 const cfg = window.FORMS_CONFIG || {};
 const configured = cfg.SUPABASE_URL && !cfg.SUPABASE_URL.includes("YOUR-");
@@ -45,13 +46,16 @@ function toast(msg) {
 const uid = () => Math.random().toString(36).slice(2, 10);
 const fmtDate = (s) => new Date(s).toLocaleString(undefined, { day: "numeric", month: "short", year: "numeric", hour: "numeric", minute: "2-digit" });
 const formUrl = (slug) => `${location.origin}/f/${slug}`;
+// text with blank lines -> separate paragraphs (textContent only)
+const paras = (text, cls) => h("div", { class: `paras ${cls || ""}` }, String(text).split(/\n\s*\n/).map((t) => h("p", { text: t.trim() })));
 function render(...nodes) { app.replaceChildren(...nodes); window.scrollTo(0, 0); }
 
 /* ---------- question types ---------- */
 const TYPES = [
   ["short", "Short answer"], ["paragraph", "Paragraph"], ["choice", "Multiple choice"],
   ["checkbox", "Checkboxes"], ["dropdown", "Dropdown"], ["scale", "Linear scale"],
-  ["email", "Email"], ["number", "Number"], ["date", "Date"], ["time", "Time"],
+  ["email", "Email"], ["phone", "Phone number"], ["number", "Number"], ["date", "Date"], ["time", "Time"],
+  ["invite", "Invite code"],
   ["section", "Title and description"],
 ];
 const HAS_OPTIONS = new Set(["choice", "checkbox", "dropdown"]);
@@ -79,6 +83,7 @@ document.addEventListener("click", (e) => {
 });
 
 function route() {
+  document.body.classList.remove("guided");
   if (!configured) return showSetup();
   const p = location.pathname.replace(/\/+$/, "") || "/";
   let m;
@@ -280,6 +285,8 @@ function questionBody(q, repaint) {
     case "short": return line("Short answer text");
     case "paragraph": return line("Long answer text");
     case "email": return line("name@example.com");
+    case "phone": return line("🇸🇬 +65  Phone number (any country)");
+    case "invite": return line("Invite code. Only codes you make in Settings → Invite codes are accepted.");
     case "number": return line("Number");
     case "date": return line("Day, month, year");
     case "time": return line("Time");
@@ -318,6 +325,45 @@ function questionBody(q, repaint) {
   }
 }
 
+// Invite codes: only shown when the form has an invite question
+function invitesCard() {
+  if (!form.questions.some((q) => q.type === "invite")) return null;
+  const list = h("div", { class: "inv-list" });
+  const forIn = h("input", { type: "text", class: "boxed", placeholder: "Who it's for, e.g. Sarah Lim", maxlength: 200 });
+  const byIn = h("input", { type: "text", class: "boxed", placeholder: "Vouched for by, e.g. Ansen", maxlength: 200 });
+  const link = (code) => `${formUrl(form.slug)}?invite=${code}`;
+  const pretty = (c) => `${c.slice(0, 4)}-${c.slice(4)}`;
+  const load = async () => {
+    const { data, error } = await sb.rpc("fb_invites", { p_form_id: form.id });
+    if (error) return list.replaceChildren(h("p", { class: "muted small", text: error.message }));
+    if (!data.length) return list.replaceChildren(h("p", { class: "muted small", text: "No codes yet." }));
+    list.replaceChildren(...data.map((i) => {
+      const state = i.revoked ? "Revoked" : i.uses >= i.max_uses ? "Used" : i.max_uses > 1 ? `${i.uses} of ${i.max_uses} used` : "Not used yet";
+      return h("div", { class: `inv-row${i.revoked || i.uses >= i.max_uses ? " spent" : ""}` },
+        h("code", { text: pretty(i.code) }),
+        h("div", { class: "inv-who" }, h("b", { text: i.label || "No name" }), h("span", { class: "muted small", text: `${i.vouched_by ? `by ${i.vouched_by} · ` : ""}${state}` })),
+        !i.revoked && i.uses < i.max_uses && h("button", { class: "btn outline sm", type: "button", text: "Copy link",
+          onclick: async () => { await navigator.clipboard.writeText(link(i.code)); toast("Invite link copied"); } }),
+        !i.revoked && i.uses < i.max_uses && h("button", { class: "btn ghost sm danger", type: "button", text: "Revoke",
+          onclick: async () => { if (!confirm(`Revoke ${pretty(i.code)}? It will stop working.`)) return; const { error: e } = await sb.rpc("fb_revoke_invite", { p_code: i.code }); if (e) return toast(e.message); load(); } }));
+    }));
+  };
+  const make = h("button", { class: "btn primary sm", type: "button", text: "Create code", onclick: async () => {
+    make.disabled = true;
+    const { data, error } = await sb.rpc("fb_create_invite", { p_form_id: form.id, p_label: forIn.value, p_vouched_by: byIn.value, p_max_uses: 1 });
+    make.disabled = false;
+    if (error) return toast(error.message);
+    await navigator.clipboard.writeText(link(data)).catch(() => {});
+    toast(`Code ${pretty(data)} created, link copied`); forIn.value = ""; load();
+  } });
+  load();
+  return h("div", { class: "card" },
+    h("h2", { text: "Invite codes" }),
+    h("p", { class: "muted small", text: "Each code works once. The link fills the code in for them. Codes are checked on the server, so a made-up or used code can't get through." }),
+    h("div", { class: "row", style: "margin:12px 0 16px;gap:10px;flex-wrap:wrap" }, forIn, byIn, make),
+    list);
+}
+
 function paintSettings(body, paintPublish) {
   const s = form.settings;
   const sw = (label, checked, on) => h("label", { class: "switch" }, h("input", { type: "checkbox", checked, onchange: (e) => on(e.target.checked) }), label);
@@ -326,7 +372,8 @@ function paintSettings(body, paintPublish) {
       h("h2", { text: "Responses" }),
       h("div", { style: "display:grid;gap:14px;margin-top:14px" },
         sw("Accepting responses", form.is_open, async (v) => { form.is_open = v; paintPublish(); await saveNow(); }),
-        sw("Limit to one response per browser", !!s.once, (v) => { s.once = v; queueSave(); }))),
+        sw("Limit to one response per browser", !!s.once, (v) => { s.once = v; queueSave(); }),
+        sw("Guided: one question per screen, like Typeform", !!s.journey, (v) => { s.journey = v; queueSave(); }))),
     h("div", { class: "card" },
       h("h2", { text: "Confirmation message" }),
       h("p", { class: "muted small", text: "Shown after someone submits." }),
@@ -337,6 +384,7 @@ function paintSettings(body, paintPublish) {
       h("div", { class: "row", style: "margin-top:10px" },
         h("input", { type: "text", class: "boxed", readonly: true, value: formUrl(form.slug), style: "flex:1;min-width:220px", onclick: (e) => e.target.select() }),
         h("button", { class: "btn outline sm", text: "Copy", onclick: async () => { await navigator.clipboard.writeText(formUrl(form.slug)); toast("Link copied"); } }))),
+    invitesCard(),
     h("div", { class: "card" },
       h("h2", { text: "Delete form" }),
       h("p", { class: "muted small", text: "Deletes the form and all of its responses. This can't be undone." }),
@@ -443,19 +491,44 @@ async function showFill(slug) {
   const isOwner = !!f.is_owner;
   const s = f.settings || {};
   const header = h("div", { class: "card head with-banner" }, h("div", { class: "banner" }), h("h1", { text: f.title || "Untitled form" }),
-    f.description && h("p", { class: "muted", style: "white-space:pre-wrap;margin:6px 0 0", text: f.description }),
-    f.questions.some((q) => q.required) && h("p", { class: "small", style: "color:var(--red);margin:14px 0 0", text: "* Required" }));
+    f.description && paras(f.description, "muted lead"),
+    !s.journey && f.questions.some((q) => q.required) && h("p", { class: "small", style: "color:var(--red);margin:14px 0 0", text: "* Required" }));
   if (!f.is_open && !isOwner) return page(header, h("div", { class: "card", text: "This form is not accepting responses right now." }));
   if (s.once && !isOwner && localStorage.getItem(`answered:${f.id}`)) return page(header, h("div", { class: "card", text: "You've already responded to this form. Thank you." }));
 
   const getters = [];
   const cards = f.questions.map((q) => {
-    if (q.type === "section") return h("div", { class: "card section-card" }, h("h2", { text: q.title }), q.description && h("p", { class: "muted", style: "white-space:pre-wrap;margin:0", text: q.description }));
+    if (q.type === "section") return h("div", { class: "card section-card" }, q.kicker && h("div", { class: "kicker", text: q.kicker }), h("h2", { text: q.title }), q.description && paras(q.description, "muted"));
     const name = `q_${q.id}`;
     let input, get;
     switch (q.type) {
       case "paragraph": input = h("textarea", { rows: 3, name, placeholder: "Your answer" }); get = () => input.value.trim(); break;
       case "email": input = h("input", { type: "email", name, placeholder: "Your email", autocomplete: "email" }); get = () => input.value.trim(); break;
+      case "phone": {
+        const byIso = new Map(COUNTRIES.map((c) => [c[0], c]));
+        const opt = ([iso, nm, dial]) => h("option", { value: iso, text: `${flag(iso)}  ${nm}  +${dial}` });
+        const sel = h("select", { class: "cc-select", "aria-label": "Country code" },
+          h("optgroup", { label: "Common" }, TOP.map((iso) => opt(byIso.get(iso)))),
+          h("optgroup", { label: "All countries" }, COUNTRIES.map(opt)));
+        sel.value = byIso.has(q.country) ? q.country : "SG";
+        const face = h("span", { class: "cc-face" });
+        const paint = () => { const [iso, , dial] = byIso.get(sel.value); face.textContent = `${flag(iso)} +${dial}`; };
+        sel.addEventListener("change", () => { paint(); num.focus(); });
+        const num = h("input", { type: "tel", name, inputmode: "tel", autocomplete: "tel-national", placeholder: "9123 4567" });
+        paint();
+        input = h("div", { class: "phone" }, h("label", { class: "cc" }, face, sel), num);
+        input.dial = () => byIso.get(sel.value)[2];
+        input.iso = () => sel.value;
+        get = () => { let d = num.value.replace(/\D/g, ""); if (num.value.trim().startsWith("+")) return d ? `+${d}` : ""; d = d.replace(/^0+/, ""); return d ? `+${input.dial()} ${d}` : ""; };
+        break;
+      }
+      case "invite": {
+        input = h("input", { type: "text", name, class: "invite-in", placeholder: "ABCD-EFGH", autocomplete: "off", autocapitalize: "characters", spellcheck: "false", maxlength: 12 });
+        const fromLink = new URLSearchParams(location.search).get("invite");
+        if (fromLink) input.value = fromLink.toUpperCase().slice(0, 12);
+        get = () => input.value.replace(/[^A-Za-z0-9]/g, "").toUpperCase();
+        break;
+      }
       case "number": input = h("input", { type: "number", name, step: "any", placeholder: "Your answer" }); get = () => (input.value === "" ? "" : Number(input.value)); break;
       case "date": input = h("input", { type: "date", name, style: "max-width:220px" }); get = () => input.value; break;
       case "time": input = h("input", { type: "time", name, style: "max-width:160px" }); get = () => input.value; break;
@@ -481,44 +554,142 @@ async function showFill(slug) {
       default: input = h("input", { type: "text", name, placeholder: "Your answer" }); get = () => input.value.trim();
     }
     const err = h("div", { class: "err" });
+    const okEl = h("div", { class: "okmsg", hidden: true });
+    const titleEl = h("label", { class: "title", "data-t": /\{\{\w+\}\}/.test(q.title || "") ? q.title : null },
+      q.title || "Untitled question", (q.required || (s.journey && q.must)) && h("span", { class: "req", text: "*" }));
     const card = h("div", { class: "card fq" },
-      h("label", { class: "title" }, q.title || "Untitled question", q.required && h("span", { class: "req", text: "*" })),
-      q.description && h("p", { class: "desc", text: q.description }), input, err);
-    const clear = () => card.classList.remove("bad");
+      titleEl,
+      q.description && h("p", { class: "desc", text: q.description }), input, err, okEl);
+    const clear = () => { card.classList.remove("bad"); okEl.hidden = true; };
     card.addEventListener("input", clear); card.addEventListener("change", clear);
-    getters.push({ q, get, card, err });
+    getters.push({ q, get, card, err, titleEl, okEl });
     return card;
   });
 
-  const submit = h("button", { class: "btn primary", type: "submit", text: "Submit", disabled: !f.is_open });
-  const formEl = h("form", { novalidate: true, onsubmit: async (e) => {
+  // check one question; marks the card and returns its value
+  const check = (g) => {
+    const v = g.get(); let msg = "";
+    const empty = v === "" || v == null || (Array.isArray(v) && !v.length);
+    if (g.q.required && empty) msg = "This is a required question";
+    else if (!empty && g.q.type === "email" && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v)) msg = "Enter a valid email";
+    else if (!empty && g.q.type === "number" && !Number.isFinite(v)) msg = "Enter a number";
+    else if (!empty && g.q.type === "phone") {
+      const all = v.replace(/\D/g, ""), nat = v.includes(" ") ? v.split(" ")[1] : all;
+      if (v.startsWith("+65 ") && !/^[3689]\d{7}$/.test(nat)) msg = "A Singapore number has 8 digits and starts with 3, 6, 8 or 9";
+      else if (all.length < 7 || all.length > 15) msg = "That doesn't look like a full phone number";
+    }
+    else if (!empty && g.q.type === "invite" && !/^[A-Z0-9]{8}$/.test(v)) msg = "An invite code has 8 letters and numbers";
+    g.card.classList.toggle("bad", !!msg); g.err.textContent = msg;
+    return { v, empty, msg };
+  };
+
+  const submit = h("button", { class: "btn primary big", type: "submit", text: (s.journey && s.submitText) || "Submit", disabled: !f.is_open });
+
+  // Guided mode (settings.journey): one screen per item, like Typeform. Screen 0 is the welcome card.
+  // A section is a story screen. A section with `gate` asks yes or no; "no" skips to the next section without
+  // a gate. A question with `must` is required only when it is shown. {{id}} in a title shows that answer's first word.
+  const journey = !!s.journey && f.questions.length > 0;
+  const gOf = new Map(getters.map((g) => [g.q.id, g]));
+  const filled = (g) => { const v = g.get(); return !(v === "" || v == null || (Array.isArray(v) && !v.length)); };
+  const pipe = (t) => String(t || "").replace(/\{\{(\w+)\}\}/g, (_, id) => {
+    const w = (() => { const g = gOf.get(id); return g && filled(g) ? String(g.get()).trim().split(/\s+/)[0] : ""; })();
+    return w ? w.charAt(0).toUpperCase() + w.slice(1) : "them"; });
+  const repipe = () => getters.forEach((g) => { if (g.titleEl.dataset.t) g.titleEl.firstChild.textContent = pipe(g.titleEl.dataset.t); });
+  const screens = journey ? [header, ...cards] : [];
+  screens.forEach((el) => el.classList.add("gscreen"));
+  const qAt = (k) => (k > 0 ? f.questions[k - 1] : null);
+  let cur = 0; const hist = [];
+  const bar = h("div", { class: "fill" });
+  const backBtn = h("button", { class: "icon gback", type: "button", title: "Back", "aria-label": "Back", html: ICON.back, onclick: () => { if (hist.length) show(hist.pop(), true); } });
+  const progress = journey && h("div", { class: "gtop" }, backBtn, h("div", { class: "track" }, bar));
+  const okBtn = h("button", { class: "btn primary big", type: "button", onclick: () => goNext(true) });
+  const noBtn = h("button", { class: "btn outline big", type: "button", onclick: () => goNext(false) });
+  const hint = h("span", { class: "hint" });
+  const refreshNext = () => {
+    if (!journey) return;
+    const q = qAt(cur);
+    if (q && q.type !== "section" && cur !== screens.length - 1) okBtn.textContent = (q.required || q.must || filled(gOf.get(q.id))) ? "OK" : "Skip";
+  };
+  const show = (k, isBack = false) => {
+    if (!isBack && k !== cur) hist.push(cur);
+    cur = k;
+    const q = qAt(k), last = k === screens.length - 1;
+    repipe();
+    screens.forEach((el, i) => { el.hidden = i !== k; });
+    screens[k].classList.remove("enter"); void screens[k].offsetWidth; screens[k].classList.add("enter");
+    okBtn.hidden = noBtn.hidden = submit.hidden = hint.hidden = false;
+    if (k === 0) { okBtn.textContent = s.startText || "Start"; noBtn.hidden = submit.hidden = true; }
+    else if (q.type === "section" && q.gate) { okBtn.textContent = q.gate.yes || "Yes"; noBtn.textContent = q.gate.no || "Not now"; submit.hidden = hint.hidden = true; }
+    else if (last) { okBtn.hidden = noBtn.hidden = true; }
+    else { okBtn.textContent = q.type === "section" ? (q.button || "Continue") : "OK"; noBtn.hidden = submit.hidden = true; refreshNext(); }
+    hint.textContent = q && q.type === "paragraph" ? "Cmd + Enter to continue" : "or press Enter";
+    progress.hidden = k === 0;
+    backBtn.hidden = !hist.length;
+    bar.style.width = `${(k / (screens.length - 1)) * 100}%`;
+    window.scrollTo(0, 0);
+    document.activeElement?.blur?.();
+    screens[k].querySelector("input:not([type=radio]):not([type=checkbox]):not(.other-in), textarea")?.focus({ preventScroll: true });
+  };
+  let busy = false;
+  const goNext = async (yes = true) => {
+    if (busy) return;
+    const q = qAt(cur);
+    if (q && q.type !== "section") {
+      const g = gOf.get(q.id), r = check(g);
+      if (r.msg) return;
+      if (q.must && r.empty) { g.card.classList.add("bad"); g.err.textContent = "Please answer this one"; return; }
+      if (q.type === "invite" && !r.empty) {
+        busy = true; okBtn.textContent = "Checking…";
+        const { data, error } = await sb.rpc("fb_check_invite", { p_form_id: f.id, p_code: r.v });
+        busy = false; okBtn.textContent = "OK";
+        if (error || !data?.ok) { g.card.classList.add("bad"); g.err.textContent = error ? "Couldn't check the code. Try again." : "That code isn't valid, or it has already been used."; return; }
+        g.okEl.textContent = `✓ ${data.name ? `Welcome, ${data.name}. ` : "Code accepted. "}${data.by ? `${data.by} vouched for you.` : ""}`;
+        g.okEl.hidden = false;
+        await new Promise((res) => setTimeout(res, 900));
+      }
+    }
+    let k = cur + 1;
+    if (q && q.gate && !yes) while (k < screens.length - 1 && !(qAt(k).type === "section" && !qAt(k).gate)) k++;
+    show(Math.min(k, screens.length - 1));
+  };
+  const onKey = (e) => {
+    if (!journey || e.key !== "Enter" || e.isComposing || e.target.tagName === "BUTTON") return;
+    if (e.target.tagName === "TEXTAREA" && !(e.metaKey || e.ctrlKey)) return;
     e.preventDefault();
+    if (cur === screens.length - 1) formEl.requestSubmit(); else goNext(true);
+  };
+
+  const formEl = h("form", { novalidate: true, oninput: refreshNext, onchange: refreshNext, onkeydown: onKey, onsubmit: async (e) => {
+    e.preventDefault();
+    if (journey && cur < screens.length - 1) return goNext(true); // Enter moves on, it doesn't send
+    const path = new Set([...hist, cur]); // in guided mode, only answers on screens actually shown count
     const answers = {}; let firstBad = null;
     for (const g of getters) {
-      const v = g.get(); let msg = "";
-      const empty = v === "" || v == null || (Array.isArray(v) && !v.length);
-      if (g.q.required && empty) msg = "This is a required question";
-      else if (!empty && g.q.type === "email" && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v)) msg = "Enter a valid email";
-      else if (!empty && g.q.type === "number" && !Number.isFinite(v)) msg = "Enter a number";
-      g.card.classList.toggle("bad", !!msg); g.err.textContent = msg;
-      if (msg && !firstBad) firstBad = g.card;
-      if (!empty) answers[g.q.id] = v;
+      const k = f.questions.indexOf(g.q) + 1;
+      if (journey && !path.has(k)) continue;
+      const r = check(g);
+      if (!r.msg && journey && g.q.must && r.empty) { g.card.classList.add("bad"); g.err.textContent = "Please answer this one"; r.msg = "x"; }
+      if (r.msg && !firstBad) firstBad = g;
+      if (!r.empty) answers[g.q.id] = r.v;
     }
-    if (firstBad) return firstBad.scrollIntoView({ behavior: "smooth", block: "center" });
+    if (firstBad) { if (journey) show(f.questions.indexOf(firstBad.q) + 1, true); return firstBad.card.scrollIntoView({ behavior: "smooth", block: "center" }); }
     submit.disabled = true; submit.textContent = "Sending…";
     const { error } = await sb.rpc("fb_submit", { p_form_id: f.id, p_answers: answers });
-    if (error) { submit.disabled = false; submit.textContent = "Submit"; return toast(error.message.replace(/^.*?: /, "") || "Couldn't submit. Try again."); }
+    if (error) { submit.disabled = false; submit.textContent = (journey && s.submitText) || "Submit"; return toast(error.message.replace(/^.*?: /, "") || "Couldn't submit. Try again."); }
     if (s.once) localStorage.setItem(`answered:${f.id}`, "1");
     page(h("div", { class: "card head" }, h("h1", { text: f.title }),
-      h("p", { style: "white-space:pre-wrap", text: s.confirmation || "Your response has been recorded." }),
+      paras(pipe(s.confirmation || "Your response has been recorded.")),
       !s.once && h("a", { href: location.pathname, class: "small", text: "Submit another response" })));
   } },
-    cards,
-    h("div", { class: "fill-actions" }, submit,
-      h("button", { class: "btn ghost sm", type: "button", text: "Clear form", onclick: () => { formEl.reset(); getters.forEach((g) => g.card.classList.remove("bad")); } })));
+    journey ? screens : cards,
+    journey
+      ? h("div", { class: "gactions" }, okBtn, noBtn, submit, hint)
+      : h("div", { class: "fill-actions" }, submit,
+          h("button", { class: "btn ghost sm", type: "button", text: "Clear form", onclick: () => { formEl.reset(); getters.forEach((g) => g.card.classList.remove("bad")); } })));
   page(
     !f.is_open && isOwner && h("div", { class: "card", style: "background:#fff8e6" }, h("b", { text: "Preview. " }), "This form isn't published, so the Submit button is off."),
-    header, formEl);
+    progress, !journey && header, formEl);
+  if (journey) { document.body.classList.add("guided"); show(0); } else repipe();
 }
 
 /* ---------- sign-in link landing ---------- */
