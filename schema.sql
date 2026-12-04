@@ -33,6 +33,7 @@ create table if not exists forms.responses (
   created_at timestamptz not null default now()
 );
 create index if not exists responses_form_idx on forms.responses(form_id, created_at desc);
+create index if not exists responses_created_idx on forms.responses(created_at desc);
 
 -- RLS on with no policies: only the owner role (and the definer functions) can touch rows.
 alter table forms.builders  enable row level security;
@@ -140,6 +141,11 @@ begin
   select * into f from forms.forms where id = p_form_id;
   if f.id is null or not f.is_open then raise exception 'This form is not accepting responses'; end if;
   if p_answers is null or jsonb_typeof(p_answers) <> 'object' then raise exception 'Invalid answers'; end if;
+  -- throttle: this is a public write into the shared engine database
+  if (select count(*) from forms.responses r where r.form_id = f.id and r.created_at > now() - interval '1 minute') >= 30
+     or (select count(*) from forms.responses r where r.created_at > now() - interval '1 minute') >= 200 then
+    raise exception 'Too many responses right now. Please try again in a minute.' using errcode = 'P0001';
+  end if;
   for q in select * from jsonb_array_elements(f.questions) loop
     if coalesce((q ->> 'required')::boolean, false) and q ->> 'type' <> 'section' then
       v := p_answers -> (q ->> 'id');

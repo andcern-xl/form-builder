@@ -123,9 +123,9 @@ function showSignIn() {
     btn.disabled = false;
     msg.textContent = error ? (/signups? not allowed|not found|invitation/i.test(error.message) ? "This email can't sign in here." : error.message) : "Check your inbox for the sign-in link.";
   } }, email, h("div", { style: "height:14px" }), btn, msg);
-  render(h("div", { class: "hero" }, h("div", { class: "card" },
+  render(h("div", { class: "hero hero-art" }, h("div", { class: "card" },
     h("a", { class: "brand", href: "https://agentcasper.work", style: "margin-bottom:18px" },
-      h("span", { html: document.querySelector(".ghost-logo").outerHTML }), "Forms"),
+      h("span", { html: document.querySelector(".ghost-logo").outerHTML }), "Agent Casper", h("span", { class: "pill", text: "Forms" })),
     h("h1", { text: "Sign in" }),
     h("p", { class: "muted", text: "Build forms, share a link, and collect answers in one place." }),
     form)));
@@ -158,8 +158,9 @@ async function showDash() {
           h("div", { class: "meta" },
             h("span", { text: `${f.response_count} response${f.response_count == 1 ? "" : "s"}` }),
             h("span", { text: new Date(f.updated_at).toLocaleDateString() })))))
-      : h("div", { class: "card center", style: "padding:48px" },
-          h("h2", { text: "No forms yet" }),
+      : h("div", { class: "card center", style: "padding:0 0 40px;overflow:hidden" },
+          h("div", { class: "banner tall" }),
+          h("h2", { text: "No forms yet", style: "margin-top:28px" }),
           h("p", { class: "muted", text: "Create your first form and share the link." }),
           h("button", { class: "btn primary", text: "+ New form", onclick: create }))));
 }
@@ -232,7 +233,7 @@ async function showEditor(id, tab = "questions") {
 
 function paintQuestions(body) {
   const list = h("div");
-  const head = h("div", { class: "card head" },
+  const head = h("div", { class: "card head with-banner" }, h("div", { class: "banner" }),
     h("input", { type: "text", class: "qtitle", style: "font-size:28px !important;font-weight:600", value: form.title, placeholder: "Form title",
       oninput: (e) => { form.title = e.target.value; queueSave(); } }),
     h("textarea", { rows: 1, value: form.description, placeholder: "Form description",
@@ -363,7 +364,8 @@ async function paintResponses(body) {
   const cols = [...qs.map((q) => ({ id: q.id, title: q.title || "Untitled question" })), ...extra.map((k) => ({ id: k, title: `(deleted question ${k})` }))];
 
   const exportCsv = () => {
-    const esc = (s) => `"${String(s).replace(/"/g, '""')}"`;
+    // quote every cell, and stop spreadsheet apps running an answer as a formula
+    const esc = (s) => { let v = String(s); if (/^[=+\-@\t\r]/.test(v)) v = "'" + v; return `"${v.replace(/"/g, '""')}"`; };
     const lines = [["Timestamp", ...cols.map((c) => c.title)].map(esc).join(",")];
     for (const r of [...data].reverse()) lines.push([new Date(r.created_at).toISOString(), ...cols.map((c) => answerText(r.answers[c.id]))].map(esc).join(","));
     const blob = new Blob(["﻿" + lines.join("\r\n")], { type: "text/csv;charset=utf-8" });
@@ -433,12 +435,14 @@ async function showFill(slug) {
   render(h("p", { class: "muted center pad", text: "Loading…" }));
   const { data: f } = await sb.rpc("fb_public_form", { p_slug: slug });
   const page = (...kids) => render(h("div", { class: "narrow fill-page" }, ...kids,
-    h("div", { class: "foot" }, h("a", { href: "https://agentcasper.work", text: "Made with Forms by Agent Casper" }))));
+    h("div", { class: "foot" }, h("a", { href: "https://agentcasper.work" },
+      h("span", { class: "foot-ghost", html: document.querySelector(".ghost-logo").outerHTML }), "Forms by Agent Casper"),
+      h("span", { text: " · " }), h("a", { href: "https://agentcasper.work/privacy.html", target: "_blank", rel: "noopener", text: "Privacy" }))));
   if (!f) return page(h("div", { class: "card head" }, h("h1", { text: "Form not available" }), h("p", { class: "muted", text: "This form doesn't exist or isn't accepting responses." })));
   document.title = f.title || "Form";
   const isOwner = !!f.is_owner;
   const s = f.settings || {};
-  const header = h("div", { class: "card head" }, h("h1", { text: f.title || "Untitled form" }),
+  const header = h("div", { class: "card head with-banner" }, h("div", { class: "banner" }), h("h1", { text: f.title || "Untitled form" }),
     f.description && h("p", { class: "muted", style: "white-space:pre-wrap;margin:6px 0 0", text: f.description }),
     f.questions.some((q) => q.required) && h("p", { class: "small", style: "color:var(--red);margin:14px 0 0", text: "* Required" }));
   if (!f.is_open && !isOwner) return page(header, h("div", { class: "card", text: "This form is not accepting responses right now." }));
@@ -537,7 +541,7 @@ async function confirmSignIn() {
   }
   const next = localStorage.getItem("forms_next") || "/";
   localStorage.removeItem("forms_next");
-  history.replaceState({}, "", next.startsWith("/") ? next : "/");
+  history.replaceState({}, "", /^\/(edit\/[0-9a-f-]{36})?$/i.test(next) ? next : "/");
   renderWho(); route();
 }
 

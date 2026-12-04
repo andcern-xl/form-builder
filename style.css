@@ -156,3 +156,18 @@ tr:last-child td { border-bottom: 0; }
 
 #toast { position: fixed; bottom: 24px; left: 50%; transform: translateX(-50%) translateY(20px); background: var(--obsidian); color: #fff; font: 500 14px var(--ui); padding: 11px 18px; border-radius: 100px; opacity: 0; pointer-events: none; transition: all .2s; z-index: 50; }
 #toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+
+/* Agent Casper branding */
+.pill { display: inline-flex; align-items: center; background: #fff; border: 1px solid #000; border-radius: 100px; padding: 3px 11px; font: 500 12px var(--display); letter-spacing: -.01em; color: var(--obsidian); }
+.nav .pill { margin-left: -6px; }
+.hero-art { background: url(/images/casper-forms.jpg) right center / cover no-repeat, var(--sky); justify-items: start; padding-left: max(24px, 7vw); }
+.hero-art .card { box-shadow: rgba(16,55,132,.12) 0 2px 6px, rgba(16,55,132,.18) 0 24px 48px -16px; }
+@media (max-width: 760px) {
+  .hero-art { background: url(/images/casper-forms-900.jpg) 78% top / auto 46vh no-repeat, linear-gradient(180deg, #8fc6f2 0%, #c9e4f8 100%); justify-items: center; align-items: end; padding: 38vh 16px 32px; }
+}
+.card.head.with-banner { border-top: 0; padding-top: 0; overflow: hidden; }
+.banner { height: 150px; margin: 0 -26px 22px; background: url(/images/casper-forms-900.jpg) right 38% / cover no-repeat, var(--sky); }
+.banner.tall { height: 220px; margin: 0; background-position: right center; }
+@media (max-width: 640px) { .banner { height: 110px; } }
+.foot a { display: inline-flex; align-items: center; gap: 7px; }
+.foot-ghost svg { width: 13px; height: 16px; color: var(--slate); display: block; }
